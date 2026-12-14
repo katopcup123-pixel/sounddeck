@@ -95,9 +95,11 @@
             <button type="button" class="btn-text" id="deckClearQueue">ล้างคิว</button>
           </div>
           <form class="add-form" id="deckAddForm">
-            <input type="text" id="deckUrlInput" placeholder="วางลิงก์ YouTube หรือรหัสวิดีโอ" autocomplete="off">
-            <button type="submit" class="btn-primary">เพิ่ม</button>
+            <input type="text" id="deckUrlInput" placeholder="พิมพ์ชื่อเพลง หรือวางลิงก์ YouTube" autocomplete="off">
+            <button type="submit" class="btn-primary">ค้นหา</button>
           </form>
+          <p class="form-msg" id="deckSearchMsg"></p>
+          <ul class="search-results hidden" id="deckSearchResults"></ul>
           <ul class="queue-list" id="deckQueueList"></ul>
         </div>
       </aside>
@@ -145,16 +147,17 @@
         </div>
 
         <div class="remote-add">
-          <h3>เพิ่มเพลง YouTube</h3>
+          <h3>ค้นหาเพลงหรือวางลิงก์ YouTube</h3>
           <form class="add-form" id="remoteAddForm">
-            <input type="text" id="remoteUrlInput" placeholder="วางลิงก์ YouTube หรือรหัสวิดีโอ" autocomplete="off">
-            <button type="submit" class="btn-primary">เพิ่มคิว</button>
+            <input type="text" id="remoteUrlInput" placeholder="พิมพ์ชื่อเพลง ศิลปิน หรือวางลิงก์ YouTube" autocomplete="off">
+            <button type="submit" class="btn-primary">ค้นหา</button>
           </form>
           <div class="add-actions">
-            <button type="button" class="btn-subtle" id="remotePlayNow">เล่นเพลงนี้ทันที</button>
+            <button type="button" class="btn-subtle" id="remotePlayNow">เล่นลิงก์นี้ทันที</button>
             <button type="button" class="btn-text" id="remoteDisconnect">เปลี่ยนห้อง</button>
           </div>
           <p class="form-msg" id="remoteAddMsg"></p>
+          <ul class="search-results hidden" id="remoteSearchResults"></ul>
         </div>
 
         <div class="queue-box">

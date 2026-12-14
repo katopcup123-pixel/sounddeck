@@ -5,6 +5,11 @@
   const PEER_PREFIX = "sounddeck-v1-";
   const STORAGE_QUEUE = "sounddeck_queue_v1";
   const STORAGE_ROOM = "sounddeck_room_v1";
+  // shortcut: uses public Piped API instances for keyless YouTube search; add YouTube Data API proxy if both go down
+  const SEARCH_ENDPOINTS = [
+    "https://api.piped.private.coffee",
+    "https://pipedapi.ducks.party",
+  ];
 
   function parseYouTubeId(raw) {
     if (!raw || typeof raw !== "string") return null;
@@ -56,9 +61,27 @@
     return "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
   }
 
+  function normalizePipedResults(items) {
+    if (!Array.isArray(items)) return [];
+    const results = [];
+    for (const item of items) {
+      if (!item || item.type !== "stream" || !item.url) continue;
+      const id = parseYouTubeId("https://youtube.com" + item.url);
+      if (!id) continue;
+      results.push({
+        id,
+        title: String(item.title || id),
+        author: String(item.uploaderName || ""),
+        duration: Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 0,
+      });
+      if (results.length >= 8) break;
+    }
+    return results;
+  }
+
   // Export pure helpers for Node self-tests
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { parseYouTubeId, formatTime, randomRoomCode, thumbUrl };
+    module.exports = { parseYouTubeId, formatTime, randomRoomCode, thumbUrl, normalizePipedResults };
     return;
   }
 
@@ -132,6 +155,80 @@
     } catch {
       return "YouTube (" + videoId + ")";
     }
+  }
+
+  async function searchYouTube(query) {
+    const q = encodeURIComponent(query.trim());
+    for (const base of SEARCH_ENDPOINTS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const res = await fetch(base + "/search?q=" + q + "&filter=videos", {
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const data = await res.json();
+        const list = normalizePipedResults(data && data.items);
+        if (list.length > 0) return list;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  }
+
+  function renderSearchResults(listEl, results, onPick) {
+    listEl.innerHTML = "";
+    if (!results || results.length === 0) {
+      listEl.classList.add("hidden");
+      return;
+    }
+
+    results.forEach((item) => {
+      const li = document.createElement("li");
+      li.className = "search-item";
+
+      const img = document.createElement("img");
+      img.className = "queue-thumb";
+      img.src = thumbUrl(item.id);
+      img.alt = "";
+
+      const meta = document.createElement("div");
+      meta.className = "search-meta";
+
+      const title = document.createElement("span");
+      title.className = "search-title";
+      title.textContent = item.title;
+
+      const sub = document.createElement("span");
+      sub.className = "search-sub tabular";
+      const dur = item.duration > 0 ? formatTime(item.duration) : "Live";
+      sub.textContent = item.author ? item.author + " · " + dur : dur;
+
+      meta.append(title, sub);
+
+      const btns = document.createElement("div");
+      btns.className = "search-btns";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "btn-mini btn-mini-play";
+      playBtn.textContent = "เล่นเลย";
+      playBtn.addEventListener("click", () => onPick(item, true));
+
+      const queueBtn = document.createElement("button");
+      queueBtn.type = "button";
+      queueBtn.className = "btn-mini btn-mini-queue";
+      queueBtn.textContent = "+ คิว";
+      queueBtn.addEventListener("click", () => onPick(item, false));
+
+      btns.append(playBtn, queueBtn);
+      li.append(img, meta, btns);
+      listEl.appendChild(li);
+    });
+
+    listEl.classList.remove("hidden");
   }
 
   function renderQueueList(listEl, countEl, onSelect, onRemove) {
@@ -420,10 +517,10 @@
     loadTrackAt(prev, true);
   }
 
-  async function addTrackToQueue(rawInput, playNow) {
+  async function addTrackToQueue(rawInput, playNow, presetTitle) {
     const id = parseYouTubeId(rawInput);
     if (!id) return false;
-    const title = await fetchVideoTitle(id);
+    const title = presetTitle || (await fetchVideoTitle(id));
     const entry = { id, title };
     state.queue.push(entry);
     saveQueue();
@@ -523,7 +620,7 @@
         toggleDeckMute();
         break;
       case "add":
-        addTrackToQueue(msg.url, Boolean(msg.playNow));
+        addTrackToQueue(msg.url, Boolean(msg.playNow), msg.title);
         break;
       case "select":
         loadTrackAt(Number(msg.index), true);
@@ -688,8 +785,34 @@
     $("deckAddForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const input = $("deckUrlInput");
-      const ok = await addTrackToQueue(input.value, false);
-      if (ok) input.value = "";
+      const msg = $("deckSearchMsg");
+      const list = $("deckSearchResults");
+      const query = input.value.trim();
+      if (!query) return;
+
+      if (parseYouTubeId(query)) {
+        const ok = await addTrackToQueue(query, false);
+        if (ok) {
+          input.value = "";
+          list.classList.add("hidden");
+          msg.textContent = "";
+        }
+        return;
+      }
+
+      msg.textContent = "กำลังค้นหาเพลง...";
+      const results = await searchYouTube(query);
+      if (!results) {
+        msg.textContent = "ค้นหาไม่สำเร็จ ลองวางลิงก์ YouTube โดยตรง";
+        list.classList.add("hidden");
+        return;
+      }
+      msg.textContent = "";
+      renderSearchResults(list, results, (item, playNow) => {
+        addTrackToQueue(item.id, playNow, item.title);
+        list.classList.add("hidden");
+        input.value = "";
+      });
     });
 
     $("btnCopyLink").addEventListener("click", async () => {
@@ -728,9 +851,35 @@
       sendCmd({ type: "seek", time: Number(e.target.value) || 0 });
     });
 
-    $("remoteAddForm").addEventListener("submit", (e) => {
+    $("remoteAddForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      submitRemoteAdd(false);
+      const input = $("remoteUrlInput");
+      const msg = $("remoteAddMsg");
+      const list = $("remoteSearchResults");
+      const query = input.value.trim();
+      if (!query) return;
+
+      if (parseYouTubeId(query)) {
+        submitRemoteAdd(false);
+        list.classList.add("hidden");
+        return;
+      }
+
+      msg.textContent = "กำลังค้นหาเพลง...";
+      const results = await searchYouTube(query);
+      if (!results) {
+        msg.textContent = "ค้นหาไม่สำเร็จ ลองวางลิงก์ YouTube โดยตรง";
+        list.classList.add("hidden");
+        return;
+      }
+      msg.textContent = "";
+      renderSearchResults(list, results, (item, playNow) => {
+        sendCmd({ type: "add", url: item.id, title: item.title, playNow });
+        msg.textContent = playNow ? "ส่งเล่นบน iPad แล้ว" : "เพิ่มลงคิวบน iPad แล้ว";
+        list.classList.add("hidden");
+        input.value = "";
+        setTimeout(() => { msg.textContent = ""; }, 2000);
+      });
     });
 
     $("remotePlayNow").addEventListener("click", () => submitRemoteAdd(true));
