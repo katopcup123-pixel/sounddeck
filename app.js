@@ -5,6 +5,8 @@
   const PEER_PREFIX = "sounddeck-v1-";
   const STORAGE_QUEUE = "sounddeck_queue_v1";
   const STORAGE_ROOM = "sounddeck_room_v1";
+  const STORAGE_ROLE = "sounddeck_role_v1";
+  const STORAGE_LAST_ROOM = "sounddeck_last_room_v1";
   // shortcut: uses public Piped API instances for keyless YouTube search; add YouTube Data API proxy if both go down
   const SEARCH_ENDPOINTS = [
     "https://api.piped.private.coffee",
@@ -108,6 +110,8 @@
   let ytReady = false;
   let pendingLoadId = null;
   let syncTimer = null;
+  let reconnectTimer = null;
+  let autoReconnect = false;
   let isSeeking = false;
 
   function setTopStatus(text, isLive) {
@@ -273,6 +277,7 @@
   // --- iPad Deck Mode ---
   function initDeckMode() {
     state.mode = "deck";
+    try { localStorage.setItem(STORAGE_ROLE, "deck"); } catch {}
     showView("deck");
     loadSavedQueue();
 
@@ -397,6 +402,15 @@
         hostConns.delete(conn.peer);
         updatePeerCount();
       });
+    });
+
+    peer.on("disconnected", () => {
+      setTopStatus("กำลังเชื่อมต่อห้อง " + state.room + " ใหม่...", false);
+      if (peer && !peer.destroyed) {
+        setTimeout(() => {
+          if (peer && !peer.destroyed && peer.disconnected) peer.reconnect();
+        }, 2000);
+      }
     });
 
     peer.on("error", (err) => {
@@ -651,9 +665,13 @@
   // --- iPhone Remote Mode ---
   function initRemoteMode(roomParam) {
     state.mode = "remote";
+    try { localStorage.setItem(STORAGE_ROLE, "remote"); } catch {}
     showView("remote");
-    if (roomParam) {
-      const clean = roomParam.trim().toUpperCase();
+    const saved = roomParam || (function () {
+      try { return localStorage.getItem(STORAGE_LAST_ROOM) || ""; } catch { return ""; }
+    })();
+    if (saved) {
+      const clean = saved.trim().toUpperCase();
       $("remoteRoomInput").value = clean;
       connectToDeck(clean);
     } else {
@@ -661,15 +679,32 @@
     }
   }
 
-  function connectToDeck(roomCode) {
+  function scheduleReconnect(roomCode) {
+    if (!autoReconnect || state.mode !== "remote") return;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      if (autoReconnect && (!remoteConn || !remoteConn.open)) {
+        connectToDeck(roomCode, true);
+      }
+    }, 3000);
+  }
+
+  function connectToDeck(roomCode, isRetry) {
     const clean = roomCode.trim().toUpperCase();
     if (!/^[A-Z0-9]{4,6}$/.test(clean)) {
       $("remoteConnectMsg").textContent = "กรุณากรอกรหัสห้อง 4 ตัวอักษร";
       return;
     }
 
-    $("remoteConnectMsg").textContent = "กำลังเชื่อมต่อไปยังห้อง " + clean + "...";
-    setTopStatus("กำลังเชื่อมต่อ...", false);
+    autoReconnect = true;
+    state.room = clean;
+    try { localStorage.setItem(STORAGE_LAST_ROOM, clean); } catch {}
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+
+    $("remoteConnectMsg").textContent = isRetry
+      ? "รอ iPad ห้อง " + clean + " เปิดใช้งาน... (ลองใหม่ทุก 3 วินาที)"
+      : "กำลังเชื่อมต่อไปยังห้อง " + clean + "...";
+    setTopStatus("กำลังเชื่อมต่อห้อง " + clean + "...", false);
 
     if (peer) peer.destroy();
     peer = new root.Peer();
@@ -678,7 +713,7 @@
       remoteConn = peer.connect(PEER_PREFIX + clean, { reliable: true });
 
       remoteConn.on("open", () => {
-        state.room = clean;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
         $("remoteConnectBox").classList.add("hidden");
         $("remoteControls").classList.remove("hidden");
         $("remoteConnectMsg").textContent = "";
@@ -692,16 +727,18 @@
       });
 
       remoteConn.on("close", () => {
-        setTopStatus("การเชื่อมต่อหลุด", false);
+        setTopStatus("กำลังเชื่อมต่อใหม่...", false);
         $("remoteConnectBox").classList.remove("hidden");
         $("remoteControls").classList.add("hidden");
-        $("remoteConnectMsg").textContent = "หลุดการเชื่อมต่อจาก iPad กดเชื่อมต่ออีกครั้งได้";
+        $("remoteConnectMsg").textContent = "การเชื่อมต่อหลุด กำลังต่อห้อง " + clean + " ให้อัตโนมัติ...";
+        scheduleReconnect(clean);
       });
     });
 
     peer.on("error", () => {
-      setTopStatus("ไม่พบห้อง " + clean, false);
-      $("remoteConnectMsg").textContent = "ไม่พบ iPad ห้องนี้ ตรวจสอบรหัสหรือเปิดหน้า iPad ค้างไว้";
+      setTopStatus("รอ iPad ห้อง " + clean, false);
+      $("remoteConnectMsg").textContent = "ยังไม่พบ iPad ห้อง " + clean + " กำลังลองเชื่อมต่ออัตโนมัติ...";
+      scheduleReconnect(clean);
     });
   }
 
@@ -885,9 +922,23 @@
     $("remotePlayNow").addEventListener("click", () => submitRemoteAdd(true));
 
     $("remoteDisconnect").addEventListener("click", () => {
+      autoReconnect = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      try { localStorage.removeItem(STORAGE_LAST_ROOM); } catch {}
       if (remoteConn) remoteConn.close();
       $("remoteConnectBox").classList.remove("hidden");
       $("remoteControls").classList.add("hidden");
+      $("remoteConnectMsg").textContent = "";
+      setTopStatus("กรอกรหัสห้องจาก iPad", false);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      if (state.mode === "deck" && peer && !peer.destroyed && peer.disconnected) {
+        peer.reconnect();
+      } else if (state.mode === "remote" && autoReconnect && state.room && (!remoteConn || !remoteConn.open)) {
+        connectToDeck(state.room, true);
+      }
     });
   }
 
@@ -908,13 +959,24 @@
   function boot() {
     bindEvents();
     const params = new URLSearchParams(window.location.search);
+    if (params.get("reset") === "1") {
+      try { localStorage.removeItem(STORAGE_ROLE); } catch {}
+      showView("picker");
+      return;
+    }
     const mode = params.get("mode");
     const room = params.get("room") || "";
+    let savedRole = "";
+    try { savedRole = localStorage.getItem(STORAGE_ROLE) || ""; } catch {}
 
     if (mode === "remote") {
       initRemoteMode(room);
     } else if (mode === "deck") {
       initDeckMode();
+    } else if (savedRole === "deck") {
+      initDeckMode();
+    } else if (savedRole === "remote") {
+      initRemoteMode("");
     } else {
       showView("picker");
     }
