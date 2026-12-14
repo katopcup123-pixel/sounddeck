@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1012">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>SoundDeck</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="./" class="brand" id="brandHome">SoundDeck</a>
+    <div class="topbar-meta" id="topbarStatus">พร้อมเชื่อมต่อ</div>
+  </header>
+
+  <main class="shell">
+    <!-- Mode Picker -->
+    <section id="viewPicker" class="view view-picker" aria-label="เลือกอุปกรณ์">
+      <div class="picker-intro">
+        <h1>คุมเพลง YouTube บน iPad จาก iPhone</h1>
+        <p>เปิดหน้านี้บน iPad เพื่อเล่นเพลง แล้วสแกน QR จาก iPhone เพื่อคุมคิวและเสียงได้ทันที</p>
+      </div>
+
+      <div class="role-grid">
+        <button type="button" class="role-tile role-deck" id="btnChooseDeck">
+          <span class="role-title">เปิดเป็นเครื่องเล่น (iPad)</span>
+          <span class="role-desc">แสดงวิดีโอ YouTube สร้างรหัสห้องและ QR ให้ iPhone เชื่อมต่อ</span>
+        </button>
+
+        <button type="button" class="role-tile role-remote" id="btnChooseRemote">
+          <span class="role-title">เปิดเป็นรีโมต (iPhone)</span>
+          <span class="role-desc">กรอกรหัสห้อง 4 ตัว เพื่อสั่งเล่น หยุด ข้ามเพลง และเพิ่มคิว</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- iPad Deck View -->
+    <section id="viewDeck" class="view view-deck hidden" aria-label="เครื่องเล่น iPad">
+      <div class="deck-stage">
+        <div class="video-frame">
+          <div id="ytPlayer"></div>
+          <div class="audio-gate" id="audioGate">
+            <h2>แตะเพื่อเปิดเสียงบน iPad</h2>
+            <p>Safari ต้องแตะยืนยันครั้งแรกก่อนสั่งเล่นเพลงจาก iPhone</p>
+            <button type="button" class="btn-primary" id="btnUnlockAudio">เริ่มใช้งานเครื่องเล่น</button>
+          </div>
+          <div class="video-empty hidden" id="videoEmpty">
+            <h2>ยังไม่มีเพลงในคิว</h2>
+            <p>สแกน QR ด้วย iPhone หรือวางลิงก์ YouTube เพื่อเริ่มเล่น</p>
+          </div>
+        </div>
+
+        <div class="deck-now">
+          <div class="now-info">
+            <h2 id="deckTrackTitle">รอรับเพลงจากรีโมต</h2>
+            <div class="time-row">
+              <span id="deckCurrentTime" class="tabular">0:00</span>
+              <input type="range" id="deckSeek" class="slider" min="0" max="100" value="0" aria-label="ตำแหน่งเวลา">
+              <span id="deckDuration" class="tabular">0:00</span>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <button type="button" class="btn-icon" id="deckPrev" aria-label="เพลงก่อนหน้า">⏮</button>
+            <button type="button" class="btn-primary btn-play" id="deckPlayPause" aria-label="เล่นหรือหยุด">เล่น</button>
+            <button type="button" class="btn-icon" id="deckNext" aria-label="เพลงถัดไป">⏭</button>
+            <label class="vol-wrap" for="deckVolume">
+              <span>เสียง</span>
+              <input type="range" id="deckVolume" class="slider slider-vol" min="0" max="100" value="80">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <aside class="deck-panel">
+        <div class="pair-box">
+          <h3>เชื่อมต่อจาก iPhone</h3>
+          <div class="qr-wrap" id="qrContainer" aria-label="QR Code เชื่อมต่อรีโมต"></div>
+          <div class="room-code-row">
+            <span>รหัสห้อง</span>
+            <strong id="deckRoomCode" class="room-code tabular">----</strong>
+          </div>
+          <p class="pair-hint" id="deckPeerInfo">รอ iPhone เชื่อมต่อ...</p>
+          <button type="button" class="btn-subtle" id="btnCopyLink">คัดลอกลิงก์รีโมต</button>
+        </div>
+
+        <div class="queue-box">
+          <div class="queue-head">
+            <h3>คิวเพลง (<span id="deckQueueCount" class="tabular">0</span>)</h3>
+            <button type="button" class="btn-text" id="deckClearQueue">ล้างคิว</button>
+          </div>
+          <form class="add-form" id="deckAddForm">
+            <input type="text" id="deckUrlInput" placeholder="วางลิงก์ YouTube หรือรหัสวิดีโอ" autocomplete="off">
+            <button type="submit" class="btn-primary">เพิ่ม</button>
+          </form>
+          <ul class="queue-list" id="deckQueueList"></ul>
+        </div>
+      </aside>
+    </section>
+
+    <!-- iPhone Remote View -->
+    <section id="viewRemote" class="view view-remote hidden" aria-label="รีโมต iPhone">
+      <div class="connect-box" id="remoteConnectBox">
+        <h2>เชื่อมต่อกับ iPad</h2>
+        <p>กรอกรหัสห้อง 4 ตัวที่แสดงบนหน้าจอ iPad</p>
+        <form class="connect-form" id="remoteConnectForm">
+          <input type="text" id="remoteRoomInput" maxlength="6" placeholder="เช่น A7K9" autocomplete="off" autocapitalize="characters">
+          <button type="submit" class="btn-primary">เชื่อมต่อ</button>
+        </form>
+        <p class="form-msg" id="remoteConnectMsg"></p>
+      </div>
+
+      <div class="remote-deck hidden" id="remoteControls">
+        <div class="remote-now">
+          <img id="remoteThumb" class="remote-thumb hidden" alt="ปกวิดีโอ YouTube">
+          <div class="remote-track-meta">
+            <h2 id="remoteTrackTitle">ยังไม่มีเพลงที่เล่นอยู่</h2>
+            <p id="remoteStateText">หยุดชั่วคราว</p>
+          </div>
+        </div>
+
+        <div class="time-row">
+          <span id="remoteCurrentTime" class="tabular">0:00</span>
+          <input type="range" id="remoteSeek" class="slider" min="0" max="100" value="0" aria-label="เลื่อนเวลาเพลง">
+          <span id="remoteDuration" class="tabular">0:00</span>
+        </div>
+
+        <div class="remote-transport">
+          <button type="button" class="btn-icon" id="remotePrev" aria-label="เพลงก่อนหน้า">⏮</button>
+          <button type="button" class="btn-icon" id="remoteBack10" aria-label="ย้อน 10 วินาที">-10s</button>
+          <button type="button" class="btn-primary btn-play-lg" id="remotePlayPause" aria-label="เล่นหรือหยุด">เล่น</button>
+          <button type="button" class="btn-icon" id="remoteFwd10" aria-label="ข้าม 10 วินาที">+10s</button>
+          <button type="button" class="btn-icon" id="remoteNext" aria-label="เพลงถัดไป">⏭</button>
+        </div>
+
+        <div class="remote-volume">
+          <button type="button" class="btn-subtle" id="remoteMute">ปิดเสียง</button>
+          <input type="range" id="remoteVolume" class="slider" min="0" max="100" value="80" aria-label="ระดับเสียง">
+          <span id="remoteVolVal" class="tabular">80%</span>
+        </div>
+
+        <div class="remote-add">
+          <h3>เพิ่มเพลง YouTube</h3>
+          <form class="add-form" id="remoteAddForm">
+            <input type="text" id="remoteUrlInput" placeholder="วางลิงก์ YouTube หรือรหัสวิดีโอ" autocomplete="off">
+            <button type="submit" class="btn-primary">เพิ่มคิว</button>
+          </form>
+          <div class="add-actions">
+            <button type="button" class="btn-subtle" id="remotePlayNow">เล่นเพลงนี้ทันที</button>
+            <button type="button" class="btn-text" id="remoteDisconnect">เปลี่ยนห้อง</button>
+          </div>
+          <p class="form-msg" id="remoteAddMsg"></p>
+        </div>
+
+        <div class="queue-box">
+          <div class="queue-head">
+            <h3>คิวเพลง (<span id="remoteQueueCount" class="tabular">0</span>)</h3>
+            <button type="button" class="btn-text" id="remoteClearQueue">ล้างคิว</button>
+          </div>
+          <ul class="queue-list" id="remoteQueueList"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="app.js"></script>
+</body>
+</html>
