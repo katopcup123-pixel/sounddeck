@@ -1,8 +1,10 @@
-/* SoundDeck - iPad YouTube Deck + iPhone WebRTC Remote */
+/* SoundDeck - iPad YouTube Deck + iPhone MQTT WebSocket Remote */
 (function (root) {
   "use strict";
 
-  const PEER_PREFIX = "sounddeck-v1-";
+  // shortcut: uses public EMQX WSS broker; move to private broker if heavy traffic or private auth needed
+  const MQTT_BROKER = "wss://broker.emqx.io:8084/mqtt";
+  const TOPIC_PREFIX = "sounddeck/v1/";
   const STORAGE_QUEUE = "sounddeck_queue_v1";
   const STORAGE_ROOM = "sounddeck_room_v1";
   const STORAGE_ROLE = "sounddeck_role_v1";
@@ -103,16 +105,23 @@
     unlocked: false,
   };
 
-  let peer = null;
-  const hostConns = new Map();
-  let remoteConn = null;
+  let mqttClient = null;
+  let remoteSeenDeck = false;
+  let remoteCount = 0;
+  let pingTimer = null;
   let ytPlayer = null;
   let ytReady = false;
   let pendingLoadId = null;
   let syncTimer = null;
-  let reconnectTimer = null;
-  let autoReconnect = false;
   let isSeeking = false;
+
+  function topicCmd(room) {
+    return TOPIC_PREFIX + room + "/cmd";
+  }
+
+  function topicState(room) {
+    return TOPIC_PREFIX + room + "/state";
+  }
 
   function setTopStatus(text, isLive) {
     const el = $("topbarStatus");
@@ -290,7 +299,7 @@
     renderQr(remoteUrl);
     renderDeckUI();
     initYouTubePlayer();
-    initDeckPeer();
+    initDeckMqtt();
     requestWakeLock();
   }
 
@@ -374,68 +383,56 @@
     });
   }
 
-  function initDeckPeer() {
-    if (typeof root.Peer !== "function") {
+  function initDeckMqtt() {
+    if (!root.mqtt || typeof root.mqtt.connect !== "function") {
       setTopStatus("โหลดระบบเชื่อมต่อไม่สำเร็จ", false);
       return;
     }
-    setTopStatus("กำลังเปิดห้อง " + state.room, false);
-    // shortcut: uses public PeerJS cloud signaling server; move to self-hosted PeerServer if heavy traffic
-    peer = new root.Peer(PEER_PREFIX + state.room);
+    if (mqttClient) mqttClient.end(true);
 
-    peer.on("open", () => {
+    setTopStatus("กำลังเปิดห้อง " + state.room + "...", false);
+    mqttClient = root.mqtt.connect(MQTT_BROKER, {
+      clientId: "sd-deck-" + state.room + "-" + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 2000,
+      connectTimeout: 10000,
+    });
+
+    mqttClient.on("connect", () => {
       setTopStatus("ห้อง " + state.room + " พร้อมรับรีโมต", true);
+      mqttClient.subscribe(topicCmd(state.room));
+      broadcastState();
     });
 
-    peer.on("connection", (conn) => {
-      conn.on("open", () => {
-        hostConns.set(conn.peer, conn);
-        updatePeerCount();
-        conn.send({ type: "state", payload: getSnapshot() });
-      });
-
-      conn.on("data", (msg) => {
-        handleRemoteCommand(msg);
-      });
-
-      conn.on("close", () => {
-        hostConns.delete(conn.peer);
-        updatePeerCount();
-      });
-    });
-
-    peer.on("disconnected", () => {
+    mqttClient.on("reconnect", () => {
       setTopStatus("กำลังเชื่อมต่อห้อง " + state.room + " ใหม่...", false);
-      if (peer && !peer.destroyed) {
-        setTimeout(() => {
-          if (peer && !peer.destroyed && peer.disconnected) peer.reconnect();
-        }, 2000);
+    });
+
+    mqttClient.on("message", (topic, payload) => {
+      if (topic !== topicCmd(state.room)) return;
+      try {
+        const msg = JSON.parse(payload.toString());
+        handleRemoteCommand(msg);
+      } catch {
+        // Ignore malformed messages
       }
     });
 
-    peer.on("error", (err) => {
-      if (err && err.type === "unavailable-id") {
-        state.room = randomRoomCode();
-        localStorage.setItem(STORAGE_ROOM, state.room);
-        $("deckRoomCode").textContent = state.room;
-        renderQr(buildRemoteUrl(state.room));
-        peer.destroy();
-        initDeckPeer();
-        return;
-      }
-      setTopStatus("เชื่อมต่อเซิร์ฟเวอร์ขัดข้อง", false);
+    mqttClient.on("error", () => {
+      setTopStatus("กำลังลองเชื่อมต่อเซิร์ฟเวอร์ใหม่...", false);
     });
   }
 
   function updatePeerCount() {
-    const count = hostConns.size;
     $("deckPeerInfo").textContent =
-      count > 0 ? "เชื่อมต่อ iPhone แล้ว " + count + " เครื่อง" : "รอ iPhone เชื่อมต่อ...";
+      remoteCount > 0 ? "เชื่อมต่อ iPhone แล้ว" : "พร้อมรับคำสั่งจาก iPhone ห้อง " + state.room;
   }
 
   function getSnapshot() {
     return {
       room: state.room,
+      online: true,
+      ts: Date.now(),
       queue: state.queue,
       currentIndex: state.currentIndex,
       isPlaying: state.isPlaying,
@@ -447,9 +444,10 @@
   }
 
   function broadcastState() {
-    const msg = { type: "state", payload: getSnapshot() };
-    hostConns.forEach((conn) => {
-      if (conn.open) conn.send(msg);
+    if (!mqttClient || !mqttClient.connected || !state.room) return;
+    mqttClient.publish(topicState(state.room), JSON.stringify(getSnapshot()), {
+      qos: 0,
+      retain: true,
     });
   }
 
@@ -474,10 +472,10 @@
         $("deckSeek").max = String(Math.max(1, Math.floor(state.duration)));
         $("deckSeek").value = String(Math.floor(state.currentTime));
       }
-      if (state.isPlaying && hostConns.size > 0) {
+      if (state.isPlaying) {
         broadcastState();
       }
-    }, 500);
+    }, 1000);
   }
 
   function loadTrackAt(index, autoPlay) {
@@ -602,7 +600,14 @@
 
   function handleRemoteCommand(msg) {
     if (!msg || typeof msg !== "object") return;
+    if (remoteCount === 0) {
+      remoteCount = 1;
+      updatePeerCount();
+    }
     switch (msg.type) {
+      case "ping":
+        broadcastState();
+        break;
       case "togglePlay":
         togglePlayPause();
         break;
@@ -679,72 +684,70 @@
     }
   }
 
-  function scheduleReconnect(roomCode) {
-    if (!autoReconnect || state.mode !== "remote") return;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(() => {
-      if (autoReconnect && (!remoteConn || !remoteConn.open)) {
-        connectToDeck(roomCode, true);
-      }
-    }, 3000);
-  }
-
-  function connectToDeck(roomCode, isRetry) {
+  function connectToDeck(roomCode) {
     const clean = roomCode.trim().toUpperCase();
     if (!/^[A-Z0-9]{4,6}$/.test(clean)) {
       $("remoteConnectMsg").textContent = "กรุณากรอกรหัสห้อง 4 ตัวอักษร";
       return;
     }
+    if (!root.mqtt || typeof root.mqtt.connect !== "function") {
+      $("remoteConnectMsg").textContent = "โหลดระบบเชื่อมต่อไม่สำเร็จ ลองรีเฟรชหน้านี้";
+      return;
+    }
 
-    autoReconnect = true;
     state.room = clean;
+    remoteSeenDeck = false;
     try { localStorage.setItem(STORAGE_LAST_ROOM, clean); } catch {}
-    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (pingTimer) clearInterval(pingTimer);
+    if (mqttClient) mqttClient.end(true);
 
-    $("remoteConnectMsg").textContent = isRetry
-      ? "รอ iPad ห้อง " + clean + " เปิดใช้งาน... (ลองใหม่ทุก 3 วินาที)"
-      : "กำลังเชื่อมต่อไปยังห้อง " + clean + "...";
+    $("remoteConnectMsg").textContent = "กำลังเชื่อมต่อห้อง " + clean + "...";
     setTopStatus("กำลังเชื่อมต่อห้อง " + clean + "...", false);
 
-    if (peer) peer.destroy();
-    peer = new root.Peer();
-
-    peer.on("open", () => {
-      remoteConn = peer.connect(PEER_PREFIX + clean, { reliable: true });
-
-      remoteConn.on("open", () => {
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        $("remoteConnectBox").classList.add("hidden");
-        $("remoteControls").classList.remove("hidden");
-        $("remoteConnectMsg").textContent = "";
-        setTopStatus("เชื่อมต่อห้อง " + clean + " แล้ว", true);
-      });
-
-      remoteConn.on("data", (msg) => {
-        if (msg && msg.type === "state" && msg.payload) {
-          applyRemoteSnapshot(msg.payload);
-        }
-      });
-
-      remoteConn.on("close", () => {
-        setTopStatus("กำลังเชื่อมต่อใหม่...", false);
-        $("remoteConnectBox").classList.remove("hidden");
-        $("remoteControls").classList.add("hidden");
-        $("remoteConnectMsg").textContent = "การเชื่อมต่อหลุด กำลังต่อห้อง " + clean + " ให้อัตโนมัติ...";
-        scheduleReconnect(clean);
-      });
+    mqttClient = root.mqtt.connect(MQTT_BROKER, {
+      clientId: "sd-rem-" + clean + "-" + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 2000,
+      connectTimeout: 10000,
     });
 
-    peer.on("error", () => {
-      setTopStatus("รอ iPad ห้อง " + clean, false);
-      $("remoteConnectMsg").textContent = "ยังไม่พบ iPad ห้อง " + clean + " กำลังลองเชื่อมต่ออัตโนมัติ...";
-      scheduleReconnect(clean);
+    mqttClient.on("connect", () => {
+      mqttClient.subscribe(topicState(clean));
+      $("remoteConnectBox").classList.add("hidden");
+      $("remoteControls").classList.remove("hidden");
+      $("remoteConnectMsg").textContent = "";
+      setTopStatus("เชื่อมต่อห้อง " + clean + " แล้ว", true);
+      sendCmd({ type: "ping" });
+
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (!remoteSeenDeck) sendCmd({ type: "ping" });
+      }, 3000);
+    });
+
+    mqttClient.on("reconnect", () => {
+      setTopStatus("กำลังเชื่อมต่อห้อง " + clean + " ใหม่...", false);
+    });
+
+    mqttClient.on("message", (topic, payload) => {
+      if (topic !== topicState(clean)) return;
+      try {
+        const snap = JSON.parse(payload.toString());
+        remoteSeenDeck = true;
+        applyRemoteSnapshot(snap);
+      } catch {
+        // Ignore malformed state
+      }
+    });
+
+    mqttClient.on("error", () => {
+      setTopStatus("กำลังลองเชื่อมต่อเซิร์ฟเวอร์ใหม่...", false);
     });
   }
 
   function sendCmd(payload) {
-    if (remoteConn && remoteConn.open) {
-      remoteConn.send(payload);
+    if (mqttClient && mqttClient.connected && state.room) {
+      mqttClient.publish(topicCmd(state.room), JSON.stringify(payload), { qos: 0 });
     }
   }
 
@@ -922,10 +925,9 @@
     $("remotePlayNow").addEventListener("click", () => submitRemoteAdd(true));
 
     $("remoteDisconnect").addEventListener("click", () => {
-      autoReconnect = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
       try { localStorage.removeItem(STORAGE_LAST_ROOM); } catch {}
-      if (remoteConn) remoteConn.close();
+      if (mqttClient) mqttClient.end(true);
       $("remoteConnectBox").classList.remove("hidden");
       $("remoteControls").classList.add("hidden");
       $("remoteConnectMsg").textContent = "";
@@ -934,10 +936,14 @@
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return;
-      if (state.mode === "deck" && peer && !peer.destroyed && peer.disconnected) {
-        peer.reconnect();
-      } else if (state.mode === "remote" && autoReconnect && state.room && (!remoteConn || !remoteConn.open)) {
-        connectToDeck(state.room, true);
+      if (state.mode === "deck" && state.room && (!mqttClient || !mqttClient.connected)) {
+        initDeckMqtt();
+      } else if (state.mode === "remote" && state.room) {
+        if (!mqttClient || !mqttClient.connected) {
+          connectToDeck(state.room);
+        } else {
+          sendCmd({ type: "ping" });
+        }
       }
     });
   }
